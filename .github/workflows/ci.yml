@@ -1,0 +1,72 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  GODOT_VERSION: 4.7.2 # latest patch of the 4.7 in project.godot; keep infra/variables.tf in sync
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+      - name: Import
+        run: godot --headless --path . --import
+      - name: Net smoke test
+        run: |
+          godot --headless --path . > server.log 2>&1 &
+          server=$!
+          trap 'kill $server; cat server.log' EXIT
+          timeout 30 bash -c 'until (: </dev/tcp/127.0.0.1/8080) 2>/dev/null; do sleep 0.5; done'
+          timeout 60 godot --headless --path . res://tests/net_smoke.tscn | tee client.log
+          grep -q "PASS net_smoke" client.log
+
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { preset: Web, dir: web, out: index.html }
+          - { preset: Linux, dir: linux, out: game.x86_64 }
+          - { preset: Windows, dir: windows, out: game.exe }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          include-templates: true
+      - name: Export
+        run: |
+          mkdir -p build/${{ matrix.dir }}
+          godot --headless --path . --import
+          godot --headless --path . --export-release "${{ matrix.preset }}" build/${{ matrix.dir }}/${{ matrix.out }}
+          test -s build/${{ matrix.dir }}/${{ matrix.out }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.dir }}
+          path: build/${{ matrix.dir }}
+          if-no-files-found: error
+
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false
+      - run: terraform validate
