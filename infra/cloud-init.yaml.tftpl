@@ -1,0 +1,44 @@
+#cloud-config
+package_update: true
+packages: [caddy, git, unzip, libfontconfig1]
+
+write_files:
+  - path: /etc/systemd/system/game.service
+    content: |
+      [Unit]
+      Description=Headless game server
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      User=game
+      Environment=HOME=/var/lib/game
+      ExecStart=/usr/local/bin/godot --headless --path /opt/game
+      Restart=always
+      NoNewPrivileges=true
+      ProtectSystem=full
+
+      [Install]
+      WantedBy=multi-user.target
+  - path: /root/Caddyfile
+    content: |
+      ${domain} {
+        reverse_proxy 127.0.0.1:8080
+      }
+
+runcmd:
+  - |
+    set -eu
+    useradd --system --create-home --home-dir /var/lib/game game
+    zip=Godot_v${godot_version}-stable_linux.x86_64.zip
+    curl -sSfL -o /tmp/$zip https://github.com/godotengine/godot-builds/releases/download/${godot_version}-stable/$zip
+    echo "${godot_sha512}  /tmp/$zip" | sha512sum -c -
+    unzip -o /tmp/$zip -d /tmp/godot
+    install -m 755 /tmp/godot/Godot_v${godot_version}-stable_linux.x86_64 /usr/local/bin/godot
+    git clone --depth 1 --branch '${repo_ref}' '${repo_url}' /opt/game
+    chown -R game:game /opt/game
+    runuser -u game -- env HOME=/var/lib/game godot --headless --path /opt/game --import
+    systemctl daemon-reload
+    systemctl enable --now game
+    install -m 644 /root/Caddyfile /etc/caddy/Caddyfile
+    systemctl reload-or-restart caddy
